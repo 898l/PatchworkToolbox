@@ -1,0 +1,130 @@
+# PatchworkToolbox（缝合怪工具箱）
+
+一个支持新版基岩版的 Toolbox 风格工具客户端：综合借鉴 Gatyo Client 的
+NBT 合成思路和原 Toolbox 的改手持/改附魔，缝在开源客户端
+[Lumina Client](https://github.com/TheProjectLumina/LuminaClient) 的
+MITM 数据包中继底座上。手机上跑中继，Minecraft 连中继、中继连服务器，
+所有功能都在数据包层实现，不改游戏内存、不需要 root，
+因此不像原 Toolbox 那样每个游戏版本都要重找 native 偏移
+（原 Toolbox 已停在 1.20.81）。
+
+> **实测状态（2026-12-28）**：NBT 模块已接入源码，但**尚未真机实测**。
+> 下面的功能描述是数据包层原理，是否生效取决于服务端：
+> 在信任客户端上报手持物品的服务端（如去反作弊的 Nukkit-MOT 无政府服）
+> 理论生效；权威校验的服务器（原版 BDS、大多数公共服）会回滚/忽略。
+> 请不要拿重要账号在不信任的服务器上测试。
+
+## NBT 指令用法
+
+进服后在聊天栏输入（本地拦截，不会发给服务器；模块 `NbtToolbox`
+在 Misc 分类，默认开启）：
+
+| 指令 | 作用 |
+|---|---|
+| `.nbt copy` | 复制当前手持物品（物品定义 + 全部 NBT）到本地 |
+| `.nbt info` | 查看已复制的物品 |
+| `.nbt paste` | 把已复制物品报为手持物品（刷物品的近似，信任型服务端才生效） |
+| `.nbt craft [1-64]` | 待命：下一次合成的结果替换为已复制物品（借鉴 Gatyo Aether 的潜影盒 NBT 合成思路；最不确定，权威服按配方重算会忽略） |
+| `.enchant <附魔名\|id> <等级>` | 改手持物品的附魔等级，如 `.enchant sharpness 255` |
+
+没有 `.give` 任意刷物品：数据包层没法在权威服务器凭空造物品，
+信任型服务端用 `.nbt paste` 代替。
+
+除 NBT 外，底座 Lumina 自带的大量模块（飞行、战斗、视觉等）原样保留，
+用法见应用内模块列表。
+
+## 版本支持
+
+底座带 57 个协议 codec，构建时全部保留。客户端协议号决定用哪个
+codec：取不高于客户端协议的最高 codec；同协议的热修复版本
+（如 1.20.81 与 1.20.80 同为协议 671）共用一个 codec。
+
+| 基岩版 | 协议 | 说明 |
+|---|---|---|
+| 1.7.0 – 1.14.60 | 291 – 390 | 9 个 codec |
+| 1.16.0 – 1.16.220 | 407 – 431 | 6 个 codec（1.15 无正式版） |
+| 1.17.0 – 1.17.40 | 440 – 471 | 4 个 codec |
+| 1.18.0 – 1.18.30 | 475 – 503 | 3 个 codec |
+| 1.19.0 – 1.19.80 | 527 – 582 | 10 个 codec |
+| 1.20.0 – 1.20.80（含 1.20.81） | 589 – 671 | 8 个 codec |
+| 1.21.0 – 1.21.130 | 685 – 898 | 17 个 codec，含 1.21.60（776，本 fork 补回中继表）、1.21.111（844）、1.21.120（859）、1.21.124（860）、1.21.130（898） |
+| 26.x（1.26.60 / 1.26.70 等） | 2000+ | **不支持**：无对应 codec，会回落到 898，大概率登不进去。支持它需要移植新版 Cloudburst 协议 codec + 物品/方块映射，并处理 26.60 起的 NetherNet 传输变化，是独立大工程，未做 |
+
+NBT 功能按版本段：
+
+- `.nbt copy` / `info` / `paste`、`.enchant`：只用 TextPacket +
+  MobEquipmentPacket，全部 codec 都有，原理上全版本可用（未逐版本实测）。
+- `.nbt craft`：需要 ItemStackRequestPacket，协议 407（1.16.0）起才有；
+  更老的客户端这个包不会出现，craft 不会触发，其余指令不受影响。
+
+注意：中继能解码某版本，不等于目标服务器接受该版本；
+服务器本身也要支持你的客户端版本（如多版本 Nukkit-MOT）。
+
+## 使用方法
+
+1. 安装 APK（安卓 9 / API 28 及以上，arm64 / armv7 / x86_64 / x86）。
+2. 打开 PatchworkToolbox，在应用里添加目标服务器并启动中继
+   （按应用内引导操作，需要悬浮窗等权限时按提示授予）。
+3. 打开 Minecraft（版本见上表，推荐 1.21.130），添加服务器
+   `127.0.0.1` 端口 `19132` 并加入，即经中继连到目标服务器。
+4. 进服后聊天输入 `.nbt copy` 等指令测试 NBT 功能。
+
+## 构建方法
+
+需要 JDK 17、Android SDK（platform 34/35/36、build-tools 35/36）、
+NDK 27.0.12077973、CMake 3.22.1。Gradle 8.12.1 由 wrapper 拉取。
+
+```bash
+./gradlew :app:assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+签名：仓库不带 keystore。若仓库根目录放了自己的 `buildKey.jks`
+（别名 `UntrustedKey`），构建会用它签名；没有则用默认 debug 签名。
+发正式版请生成自己的 keystore 并在本地改签名配置，
+**不要把 keystore 和密码提交进仓库**（`.gitignore` 已忽略 `*.jks`）。
+
+包名仍为上游的 `com.project.lumina.client`：改包名会牵动大量
+native JNI 符号与中继定义，风险大，本 fork 只改了显示名
+（PatchworkToolbox），包名保留，敬请理解。
+
+## 许可证
+
+GPL-3.0-or-later，见 [LICENSE](LICENSE)。上游署名见
+[NOTICE](NOTICE) 与 [COPYING.md](COPYING.md)，原样保留。
+分发修改版必须同样开源并保留许可证与署名。
+
+## 来源与改动说明
+
+本项目是修改版，不是原创客户端：
+
+- **底座**：[TheProjectLumina/LuminaClient](https://github.com/TheProjectLumina/LuminaClient)
+  （GPL-3.0-or-later），其上游为 MuCuteClient / Protohax。
+  中继架构、协议 codec（CloudburstMC protocol 的衍生）、
+  绝大部分模块均来自上游。
+- **NBT 功能思路借鉴**：Gatyo Client 的 Aether
+  （`.nbt copy` / `.nbt craft` 潜影盒 NBT 合成）与原 Toolbox
+  （改手持物品、改附魔等级）。两者均为闭源，
+  本项目只借鉴功能思路，代码为原创实现，未复制其代码或资源。
+
+### 新增功能
+
+- NBT 模块 `NbtToolboxElement`（Misc 分类，默认开启）：
+  `.nbt copy` / `info` / `paste` / `craft [1-64]`、
+  `.enchant <名|id> <等级>`，聊天指令本地拦截。
+- 显示名改为 PatchworkToolbox，版本号 `4.1.8.2-patchwork1`。
+
+### 改动 / 修复
+
+- 中继协议表补回漏掉的 v776（1.21.60）codec，并显式加入
+  898（1.21.130）条目（`Lunaris/.../ProtocolHelper.cpp`）。
+- 移除 Firebase Analytics/Crashlytics 插件与依赖
+  （仓库无 `google-services.json`，不伪造凭据）。
+- 中和上游联网 kill-switch：`UpdateCheck.initiateHandshake`
+  改为 no-op（上游会连隐藏端点，响应异常或离线就杀掉应用）。
+- 中和上游签名自杀校验：`HashCat.LintHashInit` 直接返回 true
+  （上游签名 SHA-1 不符就杀进程，自编译 fork 无法使用）。
+- 上游 Amplitude 埋点 key 清除为占位值，不再向其项目上报。
+- 上游共享签名 key `buildKey.jks` 移出 git 跟踪并加入
+  `.gitignore`；签名改为本地 keystore 可选、无则 debug 签名。
+- Gradle 堆内存下调（3072M / Kotlin 1024M），小内存机器也能编。
