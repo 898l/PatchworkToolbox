@@ -1,81 +1,135 @@
 /*
- * Toolbox Reborn — NBT module (added on top of Lumina Client, GPLv3;
- * UNTESTED on device as of first build)
+ * PatchworkToolbox — Toolbox module (added on top of Lumina Client,
+ * GPL-3.0-or-later; UNTESTED on device).
  *
- * Version coverage: uses only packet types present across Lumina's whole
- * codec range (protocol 291 / Bedrock 1.7.0 .. 898 / 1.21.130).
- * .nbt copy/info/paste and .enchant ride MobEquipmentPacket + TextPacket,
- * which exist in every supported codec. .nbt craft needs
- * ItemStackRequestPacket/CraftResultsDeprecatedAction, which only exist
- * from protocol 407 (Bedrock 1.16.0) up; on older clients that packet
- * never arrives, so craft simply never triggers (copy/enchant still work
- * in principle). Nothing here is hard-coded to the 1.21.130 wire format —
- * each codec serializes these packets for its own protocol version.
+ * Primary UI is graphical: a floating in-game "工具箱" button opens
+ * ToolboxPanelOverlay (item spawning / enchantment editing / NBT
+ * actions). Chat commands are kept only as a fallback:
+ *   .give <item> [count]     .enchant <id|name> <level>
+ *   .nbt copy|info|paste|craft [1-64]
  *
- * Original code written for this project. Functionality is inspired by the
- * *ideas* of Gatyo Client's Aether (.nbt copy / .nbt craft) and the old
- * Toolbox (edit held item / enchantments); no closed-source code from either
- * was copied. Intended to be dropped into Lumina Client (GPLv3) — see
- * INTEGRATION.md. If distributed as part of Lumina, GPLv3 applies.
+ * Item choices come from the session item registry sent by the server
+ * (StartGamePacket.itemDefinitions, updated by ItemComponentPacket), so
+ * they always match the connected protocol version (codec range
+ * 291 / Bedrock 1.7.0 .. 898 / 1.21.130). Enchant/NBT/give ride
+ * MobEquipmentPacket + InventorySlotPacket refresh, present in every
+ * supported codec; .nbt craft needs ItemStackRequestPacket (407+).
  *
- * Commands (typed in chat, intercepted locally, never sent to the server):
- *   .nbt copy            remember the held item (definition + NBT tag)
- *   .nbt info            show what is remembered
- *   .nbt paste           put the remembered item into the hand slot
- *                        (MobEquipmentPacket; only sticks on servers that
- *                         trust client-reported held items, e.g. the user's
- *                         modified Nukkit-MOT anarchy server)
- *   .nbt craft [1-64]    arm: replace the result of the NEXT crafting
- *                        ItemStackRequest with the remembered item
- *                        (CraftResultsDeprecatedAction resultItems swap).
- *                        Authoritative servers recompute recipe results and
- *                        will ignore/reject this; untested everywhere.
- *   .enchant <id|name> <level>
- *                        rewrite the held item's "ench" NBT list and report
- *                        it via MobEquipmentPacket (same trust caveat).
- *
- * Known gaps (phase 1):
- *   - .give of arbitrary items is NOT implemented: at packet layer there is
- *     no way to create an item ex nihilo on a server-authoritative server.
- *     .nbt paste is the closest equivalent on a trusting server.
- *   - Client inventory UI may not refresh after MobEquipmentPacket alone;
- *     an InventorySlotPacket client-bound refresh still needs field checks
- *     against the target protocol version.
- *   - Direction: NetBound dispatches beforePacketBound for BOTH directions,
- *     so outbound chat is recognised the same way CmdListener does it
- *     (TextPacket whose sourceName is the proxy player). Verify on device.
+ * Original code. Functionality inspired by the *ideas* of Gatyo
+ * Client's Aether and the old Toolbox; no closed-source code copied.
+ * Everything here only sticks on servers that trust client-reported
+ * inventory (e.g. a de-anti-cheated Nukkit-MOT anarchy server);
+ * authoritative servers roll it back.
  */
 package com.project.lumina.client.game.module.impl.misc
 
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.project.lumina.client.constructors.CheatCategory
 import com.project.lumina.client.constructors.Element
 import com.project.lumina.client.game.InterceptablePacket
+import com.project.lumina.client.overlay.manager.OverlayManager
+import com.project.lumina.client.overlay.mods.ToolboxFloatingButton
+import com.project.lumina.client.overlay.mods.ToolboxPanelOverlay
 import org.cloudburstmc.nbt.NbtMap
 import org.cloudburstmc.nbt.NbtType
+import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequest
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftResultsDeprecatedAction
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryActionData
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryTransactionType
+import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket
+import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket
+import org.cloudburstmc.protocol.bedrock.packet.ItemComponentPacket
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket
+import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket
 
 class NbtToolboxElement : Element(
     name = "NbtToolbox",
     category = CheatCategory.Misc,
-    // Default on so the .nbt/.enchant chat commands work without first
-    // hunting for the toggle in the Misc tab (added for Toolbox Reborn).
     defaultEnabled = true
 ) {
     private var copiedItem: ItemData? = null
     private var craftArmedCount: Int? = null
 
+    // ---- State read by ToolboxPanelOverlay (Compose) ----
+    var itemDefinitions by mutableStateOf<List<ItemDefinition>>(emptyList())
+        private set
+    var copiedDescription by mutableStateOf<String?>(null)
+        private set
+    var statusMessage by mutableStateOf("")
+        private set
+    var craftArmed by mutableStateOf(false)
+        private set
+
+    private var floatingButton: ToolboxFloatingButton? = null
+    private var panel: ToolboxPanelOverlay? = null
+
+    override fun onEnabled() {
+        super.onEnabled()
+        showFloatingButton()
+    }
+
+    override fun onDisabled() {
+        hidePanel()
+        floatingButton?.let { OverlayManager.dismissOverlayWindow(it) }
+        floatingButton = null
+        super.onDisabled()
+    }
+
+    private fun showFloatingButton() {
+        if (floatingButton != null) return
+        val button = ToolboxFloatingButton(onClick = { showPanel() })
+        floatingButton = button
+        OverlayManager.showOverlayWindow(button)
+    }
+
+    private fun showPanel() {
+        if (panel != null) return
+        val overlay = ToolboxPanelOverlay(this) { panel = null }
+        panel = overlay
+        OverlayManager.showOverlayWindow(overlay)
+    }
+
+    private fun hidePanel() {
+        panel?.let { OverlayManager.dismissOverlayWindow(it) }
+        panel = null
+    }
+
     override fun beforePacketBound(interceptablePacket: InterceptablePacket) {
-        if (!isEnabled || !isSessionCreated) return
+        if (!isEnabled) return
+        // The floating button must exist once we are in game even if the
+        // module was enabled before the session/overlay started.
+        if (isSessionCreated) showFloatingButton()
         when (val packet = interceptablePacket.packet) {
+            is StartGamePacket -> {
+                if (packet.itemDefinitions.isNotEmpty()) {
+                    itemDefinitions = packet.itemDefinitions
+                        .filter { it.identifier != "minecraft:air" }
+                        .sortedBy { it.identifier }
+                    Log.i("NbtToolbox", "item registry: ${itemDefinitions.size} items")
+                }
+            }
+            is ItemComponentPacket -> {
+                if (packet.items.isNotEmpty()) {
+                    val merged = (itemDefinitions + packet.items)
+                        .distinctBy { it.identifier }
+                        .filter { it.identifier != "minecraft:air" }
+                        .sortedBy { it.identifier }
+                    itemDefinitions = merged
+                }
+            }
             is TextPacket -> {
+                if (!isSessionCreated) return
                 val message = packet.message.toString().trim()
-                if ((message.startsWith(".nbt") || message.startsWith(".enchant")) &&
+                if ((message.startsWith(".nbt") || message.startsWith(".enchant") ||
+                        message.startsWith(".give")) &&
                     session.isProxyPlayer(packet.sourceName)
                 ) {
                     interceptablePacket.intercept()
@@ -85,10 +139,6 @@ class NbtToolboxElement : Element(
             is ItemStackRequestPacket -> {
                 val count = craftArmedCount ?: return
                 val template = copiedItem ?: return
-                // Swap the deprecated craft-result payload for the copied
-                // item. The CraftRecipeAction itself is left untouched, so
-                // the server still sees a normal recipe craft; whether the
-                // claimed result is honoured is entirely server-side.
                 var swapped = false
                 val newRequests = packet.requests.map { request ->
                     val newActions = request.actions.map { action ->
@@ -111,73 +161,191 @@ class NbtToolboxElement : Element(
                     packet.requests.clear()
                     packet.requests.addAll(newRequests)
                     craftArmedCount = null
-                    feedback("§aNBT craft 已注入合成结果 x$count（服务端是否接受未验证）")
+                    craftArmed = false
+                    feedback("NBT craft 已注入合成结果 x$count（服务端是否接受未验证）")
                 }
             }
         }
     }
 
-    private fun handleCommand(message: String) {
-        val args = message.split(" ").filter { it.isNotBlank() }
-        when {
-            args.size >= 2 && args[0] == ".nbt" && args[1] == "copy" -> {
-                val hand = session.localPlayer.inventory.hand
-                if (hand.isNull || hand.count == 0) {
-                    feedback("§c手里没东西，先拿着要复制的物品")
-                    return
-                }
-                copiedItem = hand.toBuilder().build()
-                feedback("§a已复制手持物品: ${describe(hand)}")
-            }
-            args.size >= 2 && args[0] == ".nbt" && args[1] == "info" -> {
-                val item = copiedItem
-                feedback(if (item == null) "§e还没复制物品，先 .nbt copy" else "§a已存: ${describe(item)}")
-            }
-            args.size >= 2 && args[0] == ".nbt" && args[1] == "paste" -> {
-                val item = copiedItem ?: return feedback("§c还没复制物品，先 .nbt copy")
-                reportHeldItem(item)
-                feedback("§a已把已存物品报为手持（信任型服务端才生效，未实测）")
-            }
-            args.size >= 2 && args[0] == ".nbt" && args[1] == "craft" -> {
-                if (copiedItem == null) return feedback("§c还没复制物品，先 .nbt copy")
-                val count = (args.getOrNull(2)?.toIntOrNull() ?: 1).coerceIn(1, 64)
-                craftArmedCount = count
-                feedback("§e已待命 x$count：现在去合成任意物品，下一次合成结果会被替换")
-            }
-            args.size >= 3 && args[0] == ".enchant" -> {
-                val enchId = ENCHANT_IDS[args[1].lowercase()] ?: args[1].toShortOrNull()
-                val level = args[2].toIntOrNull()
-                if (enchId == null || level == null) {
-                    feedback("§c用法: .enchant <附魔名|id> <等级>，如 .enchant sharpness 255")
-                    return
-                }
-                enchantHeld(enchId, level.coerceIn(-32768, 32767).toShort())
-            }
-            else -> feedback("§e命令: .nbt copy|info|paste|craft [数量] / .enchant <名|id> <等级>")
-        }
-    }
+    // ---- Graphical-panel actions (also used by fallback commands) ----
 
-    private fun enchantHeld(enchId: Short, level: Short) {
+    fun heldDescription(): String {
+        if (!isSessionCreated) return "未进服"
         val hand = session.localPlayer.inventory.hand
-        if (hand.isNull || hand.count == 0) return feedback("§c手里没东西")
-        val oldTag = hand.tag ?: NbtMap.EMPTY
-        val ench = (oldTag.getList("ench", NbtType.COMPOUND)?.toMutableList() ?: mutableListOf())
+        return if (hand.isNull || hand.count == 0) "空手" else describe(hand)
+    }
+
+    fun giveItem(definition: ItemDefinition, count: Int, toBackpack: Boolean) {
+        if (!isSessionCreated) return feedback("还没进服")
+        val item = ItemData.builder()
+            .definition(definition)
+            .count(count.coerceIn(1, 64))
+            .build()
+        if (!toBackpack) {
+            reportHeldItem(item)
+            feedback("已刷到手持: ${describe(item)}（信任型服务端才生效，未实测）")
+            return
+        }
+        val inventory = session.localPlayer.inventory
+        val slot = (0 until 36).firstOrNull {
+            inventory.content[it].isNull || inventory.content[it].count == 0
+        } ?: return feedback("背包没有空格")
+        val old = inventory.content[slot]
+        inventory.content[slot] = item
+        // Tell the server via a normal inventory transaction and refresh
+        // the client slot; authoritative servers will reject/roll back.
+        val transaction = InventoryTransactionPacket().apply {
+            transactionType = InventoryTransactionType.NORMAL
+            runtimeEntityId = session.localPlayer.runtimeEntityId
+            actions.add(
+                InventoryActionData(
+                    InventorySource.fromContainerWindowId(0), slot, old, item
+                )
+            )
+        }
+        session.serverBound(transaction)
+        refreshClientSlot(slot, item)
+        feedback("已刷到背包槽位 $slot: ${describe(item)}（信任型服务端才生效，未实测）")
+    }
+
+    fun enchantCatalog(): List<Pair<String, Short>> =
+        ENCHANT_IDS.entries.map { it.key to it.value }.sortedBy { it.second }
+
+    fun enchantName(id: Short): String =
+        ENCHANT_IDS.entries.firstOrNull { it.value == id }?.key ?: "id$id"
+
+    fun heldEnchants(): List<Pair<Short, Short>> {
+        if (!isSessionCreated) return emptyList()
+        val hand = session.localPlayer.inventory.hand
+        val list = hand.tag?.getList("ench", NbtType.COMPOUND) ?: return emptyList()
+        return list.map { it.getShort("id") to it.getShort("lvl") }
+    }
+
+    fun applyEnchant(enchId: Short, level: Int) {
+        val hand = heldOrNull() ?: return
+        val ench = currentEnchList(hand)
             .filter { it.getShort("id") != enchId }
             .toMutableList()
         ench.add(
             NbtMap.builder()
                 .putShort("id", enchId)
-                .putShort("lvl", level)
+                .putShort("lvl", level.coerceIn(-32768, 32767).toShort())
                 .build()
         )
+        reportHeldItem(withEnchList(hand, ench))
+        feedback("已改手持附魔 ${enchantName(enchId)} lvl=$level（信任型服务端才生效，未实测）")
+    }
+
+    fun removeEnchant(enchId: Short) {
+        val hand = heldOrNull() ?: return
+        val ench = currentEnchList(hand).filter { it.getShort("id") != enchId }
+        reportHeldItem(withEnchList(hand, ench))
+        feedback("已移除手持附魔 ${enchantName(enchId)}（未实测）")
+    }
+
+    fun clearEnchants() {
+        val hand = heldOrNull() ?: return
+        reportHeldItem(withEnchList(hand, emptyList()))
+        feedback("已清空手持全部附魔（未实测）")
+    }
+
+    fun copyHeld() {
+        val hand = heldOrNull() ?: return
+        copiedItem = hand.toBuilder().build()
+        copiedDescription = describe(hand)
+        feedback("已复制手持物品: ${describe(hand)}")
+    }
+
+    fun pasteCopied() {
+        if (!isSessionCreated) return feedback("还没进服")
+        val item = copiedItem ?: return feedback("还没复制物品，先点「复制手持 NBT」")
+        reportHeldItem(item)
+        feedback("已把已存物品报为手持（信任型服务端才生效，未实测）")
+    }
+
+    fun armCraft(count: Int) {
+        if (copiedItem == null) return feedback("还没复制物品，先点「复制手持 NBT」")
+        craftArmedCount = count.coerceIn(1, 64)
+        craftArmed = true
+        feedback("已待命 x${craftArmedCount}：去合成任意物品，下一次合成结果会被替换")
+    }
+
+    fun renameHeld(name: String) {
+        val hand = heldOrNull() ?: return
+        if (name.isBlank()) return feedback("名字不能为空")
+        val oldTag = hand.tag ?: NbtMap.EMPTY
+        val display = (oldTag.getCompound("display") ?: NbtMap.EMPTY).toBuilder()
+            .putString("Name", name)
+            .build()
+        val newTag = oldTag.toBuilder().putCompound("display", display).build()
+        reportHeldItem(hand.toBuilder().tag(newTag).build())
+        feedback("已改名: $name（信任型服务端才生效，未实测）")
+    }
+
+    // ---- Fallback chat commands ----
+
+    private fun handleCommand(message: String) {
+        val args = message.split(" ").filter { it.isNotBlank() }
+        when {
+            args.size >= 2 && args[0] == ".nbt" && args[1] == "copy" -> copyHeld()
+            args.size >= 2 && args[0] == ".nbt" && args[1] == "info" ->
+                feedback(copiedDescription?.let { "已存: $it" } ?: "还没复制物品")
+            args.size >= 2 && args[0] == ".nbt" && args[1] == "paste" -> pasteCopied()
+            args.size >= 2 && args[0] == ".nbt" && args[1] == "craft" ->
+                armCraft(args.getOrNull(2)?.toIntOrNull() ?: 1)
+            args.size >= 3 && args[0] == ".enchant" -> {
+                val enchId = ENCHANT_IDS[args[1].lowercase()] ?: args[1].toShortOrNull()
+                val level = args[2].toIntOrNull()
+                if (enchId == null || level == null) {
+                    feedback("用法: .enchant <附魔名|id> <等级>")
+                } else applyEnchant(enchId, level)
+            }
+            args.size >= 2 && args[0] == ".give" -> {
+                val wanted = args[1].lowercase()
+                val def = itemDefinitions.firstOrNull {
+                    it.identifier.lowercase() == wanted ||
+                        it.identifier.lowercase() == "minecraft:$wanted"
+                } ?: itemDefinitions.firstOrNull {
+                    it.identifier.lowercase().contains(wanted)
+                }
+                if (def == null) {
+                    feedback("物品列表里没找到 $wanted（先进服，列表来自服务器注册表）")
+                } else {
+                    giveItem(def, args.getOrNull(2)?.toIntOrNull() ?: 64, false)
+                }
+            }
+            else -> feedback("图形菜单点悬浮「工具箱」按钮；指令备用: .give/.enchant/.nbt")
+        }
+    }
+
+    // ---- Helpers ----
+
+    private fun heldOrNull(): ItemData? {
+        if (!isSessionCreated) {
+            feedback("还没进服")
+            return null
+        }
+        val hand = session.localPlayer.inventory.hand
+        if (hand.isNull || hand.count == 0) {
+            feedback("手里没东西，先拿着物品")
+            return null
+        }
+        return hand
+    }
+
+    private fun currentEnchList(hand: ItemData): List<NbtMap> =
+        hand.tag?.getList("ench", NbtType.COMPOUND)?.toList() ?: emptyList()
+
+    private fun withEnchList(hand: ItemData, ench: List<NbtMap>): ItemData {
+        val oldTag = hand.tag ?: NbtMap.EMPTY
         val newTag = oldTag.toBuilder()
             .putList("ench", NbtType.COMPOUND, ench)
             .build()
-        reportHeldItem(hand.toBuilder().tag(newTag).build())
-        feedback("§a已改手持附魔 id=$enchId lvl=$level（信任型服务端才生效，未实测）")
+        return hand.toBuilder().tag(newTag).build()
     }
 
-    /** Report [item] as the held item and mirror it in the local inventory model. */
+    /** Report [item] as held, mirror locally, refresh the client slot UI. */
     private fun reportHeldItem(item: ItemData) {
         val inventory = session.localPlayer.inventory
         inventory.hand = item
@@ -189,7 +357,21 @@ class NbtToolboxElement : Element(
             containerId = 0
         }
         session.serverBound(packet)
+        refreshClientSlot(inventory.heldItemSlot, item)
         Log.i("NbtToolbox", "reported held item ${describe(item)} slot=${inventory.heldItemSlot}")
+    }
+
+    private fun refreshClientSlot(slot: Int, item: ItemData) {
+        try {
+            val packet = InventorySlotPacket().apply {
+                containerId = 0
+                this.slot = slot
+                this.item = item
+            }
+            session.clientBound(packet)
+        } catch (e: Exception) {
+            Log.w("NbtToolbox", "client slot refresh failed: ${e.message}")
+        }
     }
 
     private fun describe(item: ItemData): String {
@@ -198,7 +380,10 @@ class NbtToolboxElement : Element(
     }
 
     private fun feedback(message: String) {
-        session.displayClientMessage(message, TextPacket.Type.RAW)
+        statusMessage = message
+        if (isSessionCreated) {
+            session.displayClientMessage("§a[工具箱] §r$message", TextPacket.Type.RAW)
+        }
     }
 
     companion object {
@@ -216,7 +401,8 @@ class NbtToolboxElement : Element(
             "vanishing" to 28, "impaling" to 29, "riptide" to 30,
             "loyalty" to 31, "channeling" to 32, "multishot" to 33,
             "piercing" to 34, "quick_charge" to 35, "soul_speed" to 36,
-            "swift_sneak" to 37
+            "swift_sneak" to 37, "density" to 38, "breach" to 39,
+            "wind_burst" to 40
         )
     }
 }
