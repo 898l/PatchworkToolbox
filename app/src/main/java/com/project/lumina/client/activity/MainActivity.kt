@@ -68,21 +68,15 @@ import com.project.lumina.client.constructors.GameManager
 import com.project.lumina.client.game.module.api.config.ConfigManagerElement
 import com.project.lumina.client.navigation.Navigation
 import com.project.lumina.client.ui.theme.LuminaClientTheme
-import com.project.lumina.client.util.HashCat
 import io.netty.util.internal.logging.InternalLoggerFactory
 import io.netty.util.internal.logging.JdkLoggerFactory
 import com.project.lumina.client.constructors.AccountManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.amplitude.android.Amplitude
-import com.amplitude.android.Configuration
-import com.amplitude.android.DefaultTrackingOptions
 import com.project.lumina.client.devtools.LogcatService
 import com.project.lumina.client.discord.PresenceStateManager
 import com.project.lumina.client.discord.RPCService
-import com.project.lumina.client.util.SessionManager
-import com.project.lumina.client.util.TrackUtil
 
 
 class MainActivity : ComponentActivity() {
@@ -178,16 +172,6 @@ class MainActivity : ComponentActivity() {
         //Muffin.Start(this)
 //
 
-        val amplitude = Amplitude(
-            Configuration(
-                apiKey = TrackUtil.TRACK_API,
-                context = applicationContext,
-                defaultTracking = DefaultTrackingOptions.ALL,
-            )
-        )
-        amplitude.track("Lumina Mobile")
-        val sessionManager = SessionManager(applicationContext)
-        sessionManager.checkSession(this)
         InternalLoggerFactory.setDefaultFactory(JdkLoggerFactory.INSTANCE)
         Log.i("MainApplication", "Forced Netty to use JUL logger instead of Log4j2.")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -203,9 +187,7 @@ class MainActivity : ComponentActivity() {
       
         enableEdgeToEdge()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        val verifier = HashCat.getInstance()
-        val isValid = verifier.LintHashInit(this)
-        if (isValid) {
+        run {
 
 
             WindowCompat.setDecorFitsSystemWindows(window, false)

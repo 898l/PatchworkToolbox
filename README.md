@@ -130,7 +130,7 @@ GPL-3.0-or-later，见 [LICENSE](LICENSE)。上游署名见
   附魔编辑（列表选附魔、等级可至 32767、可移除/清空）、
   NBT 复制/粘贴/合成待命/改名按钮。聊天指令
   `.give`、`.nbt copy|info|paste|craft`、`.enchant` 保留作备用。
-- 显示名改为 PatchworkToolbox，版本号 `4.1.8.2-patchwork1`。
+- 显示名改为 PatchworkToolbox，版本号 `4.1.8.2-patchwork2`。
 
 ### 改动 / 修复
 
@@ -138,11 +138,20 @@ GPL-3.0-or-later，见 [LICENSE](LICENSE)。上游署名见
   898（1.21.130）条目（`Lunaris/.../ProtocolHelper.cpp`）。
 - 移除 Firebase Analytics/Crashlytics 插件与依赖
   （仓库无 `google-services.json`，不伪造凭据）。
-- 中和上游联网 kill-switch：`UpdateCheck.initiateHandshake`
-  改为 no-op（上游会连隐藏端点，响应异常或离线就杀掉应用）。
-- 中和上游签名自杀校验：`HashCat.LintHashInit` 直接返回 true
-  （上游签名 SHA-1 不符就杀进程，自编译 fork 无法使用）。
-- 上游 Amplitude 埋点 key 清除为占位值，不再向其项目上报。
+- **彻底移除云控（2026-12-29 实测发现后）**：上游启动时强制
+  跳转 Linkvertise 广告页再到其在线认证站换 4 小时会话
+  （`SessionManager` + `lumina://auth` 深链），Main/RemoteLink/
+  MinecraftCheck 每个入口都查。现已删除认证门与深链，启动纯本地
+  直接进主界面。连带删除：联网 kill-switch（`UpdateCheck` +
+  native `riruru.cpp` 隐藏端点，响应异常/离线杀应用）、签名自杀
+  校验（`HashCat` + 整个 `SSC` native 模块）、Amplitude 埋点
+  （依赖与全部调用）、远程版本配置门（`VersionCheckerActivity`
+  拉在线 JSON 决定能否进，API 挂了就挡人）、远程资源包索引/
+  下载注入（`PacksScreen` 改本地说明页，`InjectNeko`/`MCPackUtils`
+  删除）、聊天标签远程配置（`CmdListener` 启动拉在线 JSON）。
+  审计保留的联网：微软/Xbox 登录与 Realms（游戏必需，用户主动
+  登录）、Discord 登录/RPC（用户主动）、关于页/GitHub/Discord
+  链接（用户点击才打开）、Play 商店链接（未装 MC 时点击）。
 - 上游共享签名 key `buildKey.jks` 移出 git 跟踪并加入
   `.gitignore`；签名改为本地 keystore 可选、无则 debug 签名。
 - Gradle 堆内存下调（3072M / Kotlin 1024M），小内存机器也能编。

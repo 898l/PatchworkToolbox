@@ -2,7 +2,6 @@
 
 include(":Lunaris")
 include(":Pixie")
-include("SSC")
 include(":TablerIcons")
 
 pluginManagement {

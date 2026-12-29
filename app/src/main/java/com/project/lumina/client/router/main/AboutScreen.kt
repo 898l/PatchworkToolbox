@@ -297,7 +297,7 @@ fun AboutScreen() {
                             icon = Icons.Filled.Public,
                             label = "Website",
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://projectlumina.netlify.app"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/TheProjectLumina/LuminaClient"))
                                 context.startActivity(intent)
                             }
                         )

@@ -27,8 +27,8 @@ android {
         applicationId = "com.project.lumina.client"
         minSdk = 28
         targetSdk = 36
-        versionCode = 13
-        versionName = "4.1.8.2-patchwork1"
+        versionCode = 14
+        versionName = "4.1.8.2-patchwork2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -144,7 +144,6 @@ dependencies {
     implementation(libs.bcprov)
     implementation(libs.okhttp)
     api(libs.net.raphimc.minecraftauth)
-    implementation("com.amplitude:analytics-android:1.+")
     implementation("com.github.SmartToolFactory:Compose-Colorful-Sliders:1.2.2")
     implementation("io.coil-kt:coil-compose:2.4.0")
     implementation("com.airbnb.android:lottie-compose:6.0.0")
@@ -152,11 +151,9 @@ dependencies {
     implementation(project(":animatedux"))
     implementation(project(":Pixie"))
     implementation(project(":Lunaris"))
-    implementation(project(":SSC"))
     implementation(project(":TablerIcons"))
     implementation(project(":lunarisrpc"))
     // Toolbox Reborn: Firebase analytics/crashlytics removed (see plugins block).
-    implementation("androidx.browser:browser:1.7.0")
     implementation(libs.kotlinx.serialization.json.jvm)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

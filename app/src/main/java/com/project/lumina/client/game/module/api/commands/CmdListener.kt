@@ -22,7 +22,6 @@ import kotlinx.serialization.json.Json
 import net.kyori.adventure.text.Component
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket
-import java.net.URL
 
 @Serializable
 data class RoleConfig(
@@ -38,12 +37,10 @@ class CmdListener(private val moduleManager: GameManager) : Element(
 
     private var roleConfig: RoleConfig? = null
     private val json = Json { ignoreUnknownKeys = true }
-    private val CONFIG_URL = "https://nyxelle.netlify.app/Files/service/tags.json"
+    // PatchworkToolbox fork: upstream fetched role/tag config from a
+    // remote JSON on init. Removed; no remote config is loaded.
     private val gameInfoCommands = GameInfoCommands(this, moduleManager)
 
-    init {
-        loadConfig()
-    }
 
     companion object {
         const val PREFIX = "!"
@@ -426,18 +423,6 @@ class CmdListener(private val moduleManager: GameManager) : Element(
         TerminalViewModel.addTerminalLog("GameSession", "Displayed info for module $moduleName")
     }
 
-    private fun loadConfig() {
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val configText = URL(CONFIG_URL).readText()
-                roleConfig = json.decodeFromString<RoleConfig>(configText)
-                Log.i("ChatLoggerElement", "Successfully loaded role config: ${roleConfig?.roles?.keys}")
-                Log.i("ChatLoggerElement", "Role formats: ${roleConfig?.roleFormats?.keys}")
-            } catch (e: Exception) {
-                Log.e("ChatLoggerElement", "Failed to load role config", e)
-            }
-        }
-    }
 
     private fun getRoleForUser(username: String): String? {
         roleConfig?.roles?.forEach { (role, users) ->

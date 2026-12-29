@@ -88,10 +88,6 @@ fun SettingsScreen() {
     var fastDnsEnabled by remember {
         mutableStateOf(sharedPreferences.getBoolean("fastDnsEnabled", false))
     }
-    var injectNekoPackEnabled by remember {
-        mutableStateOf(sharedPreferences.getBoolean("injectNekoPackEnabled", false))
-    }
-
     var disableOpeningAnimation by remember {
         mutableStateOf(sharedPreferences.getBoolean("disableOpeningAnimation", false))
     }
@@ -351,17 +347,6 @@ fun SettingsScreen() {
                         Divider()
 
 
-                        SettingToggle(
-                            title = "Inject Neko Pack",
-                            description = "Enable injection of Neko pack for enhanced features",
-                            checked = injectNekoPackEnabled,
-                            onCheckedChange = { isEnabled ->
-                                injectNekoPackEnabled = isEnabled
-                                saveToggleState("injectNekoPackEnabled", isEnabled)
-                            }
-                        )
-
-                        Divider()
 
                         SettingToggle(
                             title = "Disable Opening Animation",

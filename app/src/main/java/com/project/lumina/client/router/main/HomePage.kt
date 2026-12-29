@@ -102,9 +102,6 @@ fun HomePageContent() {
         var currentPackName by remember { mutableStateOf("") }
         
         val sharedPreferences = context.getSharedPreferences("SettingsPrefs", Context.MODE_PRIVATE)
-        var InjectNekoPack by remember {
-            mutableStateOf(sharedPreferences.getBoolean("injectNekoPackEnabled", false))
-        }
         var isConnected by remember { mutableStateOf(false) }
 
         var progress by remember { mutableFloatStateOf(0f) }

@@ -101,8 +101,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import android.widget.Toast
 import com.project.lumina.client.R
 import com.project.lumina.client.constructors.AccountManager
-import com.project.lumina.client.util.InjectNeko
-import com.project.lumina.client.util.MCPackUtils
 import com.project.lumina.client.util.ServerInit
 import com.project.lumina.client.overlay.mods.NotificationType
 import com.project.lumina.client.overlay.mods.SimpleOverlayNotification
@@ -167,19 +165,12 @@ fun HomeScreen(
     val screenHeight = configuration.screenHeightDp.dp
     val density = LocalDensity.current
 
-    var showProgressDialog by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableStateOf(0f) }
-    var currentPackName by remember { mutableStateOf("") }
-
     var showZeqaBottomSheet by remember { mutableStateOf(false) }
     var showAddServerDialog by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<com.project.lumina.client.data.CustomServer?>(null) }
     var serverRefreshTrigger by remember { mutableStateOf(0) }
 
     val sharedPreferences = context.getSharedPreferences("SettingsPrefs", Context.MODE_PRIVATE)
-    var InjectNekoPack by remember {
-        mutableStateOf(sharedPreferences.getBoolean("injectNekoPackEnabled", false))
-    }
 
     val isCompactScreen = screenWidth < 600.dp
 
@@ -204,17 +195,6 @@ fun HomeScreen(
         )
     }
 
-    DisposableEffect(Unit) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-            if (key == "injectNekoPackEnabled") {
-                InjectNekoPack = prefs.getBoolean("injectNekoPackEnabled", false)
-            }
-        }
-        sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
-        onDispose {
-            sharedPreferences.unregisterOnSharedPreferenceChangeListener(listener)
-        }
-    }
 
     Row(
         Modifier.fillMaxSize(),
@@ -783,62 +763,20 @@ fun HomeScreen(
                                                     isLaunchingMinecraft = false
                                                     Services.isLaunchingMinecraft = false
                                                     
+                                                    // PatchworkToolbox fork: remote pack
+                                                    // download/inject branches removed.
                                                     try {
-                                                        when {
-                                                            InjectNekoPack == true && PackSelectionManager.selectedPack != null -> {
-                                                                PackSelectionManager.selectedPack?.let { selectedPack ->
-                                                                    currentPackName = selectedPack.name
-                                                                    showProgressDialog = true
-                                                                    downloadProgress = 0f
-
-                                                                    try {
-                                                                        MCPackUtils.downloadAndOpenPack(
-                                                                            context,
-                                                                            selectedPack
-                                                                        ) { progress ->
-                                                                            downloadProgress = progress
-                                                                        }
-                                                                        showProgressDialog = false
-                                                                    } catch (e: Exception) {
-                                                                        showProgressDialog = false
-                                                                        showNotification(
-                                                                            "Failed to download pack: ${e.message}",
-                                                                            NotificationType.ERROR
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-
-                                                            InjectNekoPack == true -> {
-                                                                try {
-                                                                    InjectNeko.injectNeko(
-                                                                        context = context,
-                                                                        onProgress = {
-                                                                            progress = it
-                                                                        }
-                                                                    )
-                                                                } catch (e: Exception) {
-                                                                    showNotification(
-                                                                        "Failed to inject Neko: ${e.message}",
-                                                                        NotificationType.ERROR
-                                                                    )
-                                                                }
-                                                            }
-
-                                                            else -> {
-                                                                if (selectedGame == "com.mojang.minecraftpe") {
-                                                                    try {
-                                                                        ServerInit.addMinecraftServer(
-                                                                            context,
-                                                                            localIp
-                                                                        )
-                                                                    } catch (e: Exception) {
-                                                                        showNotification(
-                                                                            "Failed to initialize server: ${e.message}",
-                                                                            NotificationType.ERROR
-                                                                        )
-                                                                    }
-                                                                }
+                                                        if (selectedGame == "com.mojang.minecraftpe") {
+                                                            try {
+                                                                ServerInit.addMinecraftServer(
+                                                                    context,
+                                                                    localIp
+                                                                )
+                                                            } catch (e: Exception) {
+                                                                showNotification(
+                                                                    "Failed to initialize server: ${e.message}",
+                                                                    NotificationType.ERROR
+                                                                )
                                                             }
                                                         }
                                                     } catch (e: Exception) {
@@ -899,42 +837,6 @@ fun HomeScreen(
                                     }
                                 )
 
-                                if (showProgressDialog) {
-                                    Dialog(onDismissRequest = { /* Prevent dismissal during download */ }) {
-                                        Card(
-                                            modifier = Modifier
-                                                .padding(16.dp)
-                                                .wrapContentSize()
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .padding(16.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Text(
-                                                    text = "Downloading: $currentPackName",
-                                                    style = MaterialTheme.typography.titleMedium
-                                                )
-                                                Spacer(modifier = Modifier.height(16.dp))
-                                                CircularProgressIndicator(
-                                                    progress = { downloadProgress },
-                                                    modifier = Modifier.size(48.dp),
-                                                    trackColor = ProgressIndicatorDefaults.circularTrackColor,
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Text(
-                                                    text = "${(downloadProgress * 100).toInt()}%",
-                                                    style = MaterialTheme.typography.bodyMedium
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Text(
-                                                    text = if (downloadProgress < 1f) "Downloading..." else "Launching Minecraft...",
-                                                    style = MaterialTheme.typography.bodySmall
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }

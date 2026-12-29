@@ -25,7 +25,6 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/includes
 
 add_library(pixie SHARED
         Muffin.cpp
-        puffs/riruru.cpp
         misc/imgui/imgui.cpp
         misc/imgui/imgui_draw.cpp
         misc/imgui/imgui_tables.cpp

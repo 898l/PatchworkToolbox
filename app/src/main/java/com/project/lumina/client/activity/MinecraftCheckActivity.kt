@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 
 import com.project.lumina.client.ui.theme.LuminaClientTheme
 import androidx.core.net.toUri
-import com.project.lumina.client.util.SessionManager
 
 class MinecraftCheckActivity : ComponentActivity() {
     private val minecraftPackage = "com.mojang.minecraftpe"
@@ -68,10 +67,8 @@ class MinecraftCheckActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val sessionManager = SessionManager(applicationContext)
-        sessionManager.checkSession(this)
         if (isMinecraftInstalled()) {
-            startVersionCheckerActivity()
+            startMainActivity()
         } else {
             
             setContent {
@@ -98,8 +95,10 @@ class MinecraftCheckActivity : ComponentActivity() {
         }
     }
 
-    private fun startVersionCheckerActivity() {
-        val intent = Intent(this, VersionCheckerActivity::class.java)
+    // PatchworkToolbox fork: upstream went through a remote version-config
+    // gate here. Removed; entry is local (supported: Bedrock 1.7.0-1.21.130).
+    private fun startMainActivity() {
+        val intent = Intent(this, MainActivity::class.java)
         startActivity(intent)
         finish()
     }

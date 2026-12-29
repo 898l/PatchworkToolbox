@@ -13,16 +13,9 @@ import com.project.lumina.client.ui.theme.LuminaClientTheme
 import android.content.Intent
 import android.util.Log
 import androidx.activity.result.contract.ActivityResultContracts
-import com.amplitude.android.Amplitude
-import com.amplitude.android.Configuration
-import com.amplitude.android.DefaultTrackingOptions
 import com.project.lumina.client.constructors.GameManager
 import com.project.lumina.client.game.module.api.config.ConfigManagerElement
 
-import com.project.lumina.client.util.HashCat
-import com.project.lumina.client.util.SessionManager
-import com.project.lumina.client.util.TrackUtil
-import com.project.lumina.client.util.UpdateCheck
 
 
 class RemoteLinkActivity : ComponentActivity() {
@@ -64,27 +57,11 @@ class RemoteLinkActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val verifier = HashCat.getInstance()
-        val isValid = verifier.LintHashInit(this)
-        if (isValid) { }
         currentInstance = this
 
         
-      val amplitude = Amplitude(
-        Configuration(
-        apiKey = TrackUtil.TRACK_API,
-        context = applicationContext,
-        defaultTracking = DefaultTrackingOptions.ALL,
-        )
-        )
-
-        amplitude.track("Remote Link Opened")
         enableEdgeToEdge()
 
-        val sessionManager = SessionManager(applicationContext)
-        sessionManager.checkSession(this)
-        val updateCheck = UpdateCheck()
-        updateCheck.initiateHandshake(this)
         setContent {
             LuminaClientTheme {
                 CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
