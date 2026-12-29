@@ -3,6 +3,7 @@ package com.project.lumina.relay.listener
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.project.lumina.relay.LuminaRelaySession
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
 import com.project.lumina.relay.util.*
 import org.cloudburstmc.protocol.bedrock.data.PacketCompressionAlgorithm
 import org.cloudburstmc.protocol.bedrock.data.auth.AuthType
@@ -33,10 +34,15 @@ open class EncryptedLoginPacketListener : LuminaRelayPacketListener {
 
             } catch (e: Exception) {
                 e.printStackTrace()
+                ConnectionDiagnostics.error("Login改写失败", e)
                 luminaRelaySession.server.disconnect("Authentication failed")
                 return false
             }
 
+            ConnectionDiagnostics.event(
+                "Login已改写",
+                "authType=${(packet.authPayload as? CertificateChainPayload)?.authType} 准备连接目标服"
+            )
             loginPacket = packet
             connectServer()
             return true
@@ -48,6 +54,9 @@ open class EncryptedLoginPacketListener : LuminaRelayPacketListener {
         when (packet) {
             is NetworkSettingsPacket -> {
                 val threshold = packet.compressionThreshold
+                ConnectionDiagnostics.setServerNetworkSettings(
+                    threshold.toInt(), packet.compressionAlgorithm.toString()
+                )
                 if (threshold > 0) {
                     luminaRelaySession.client!!.setCompression(packet.compressionAlgorithm)
                 } else {
@@ -56,6 +65,7 @@ open class EncryptedLoginPacketListener : LuminaRelayPacketListener {
 
 
                 loginPacket?.let {
+                    ConnectionDiagnostics.event("发送Login到目标服", "协议=${it.protocolVersion}")
                     luminaRelaySession.serverBoundImmediately(it)
                 } ?: run {
                     luminaRelaySession.server.disconnect("LoginPacket is null")
@@ -85,11 +95,13 @@ open class EncryptedLoginPacketListener : LuminaRelayPacketListener {
 
 
                     luminaRelaySession.client!!.enableEncryption(key)
+                    ConnectionDiagnostics.setEncryption(true)
 
 
                     luminaRelaySession.serverBoundImmediately(ClientToServerHandshakePacket())
                 } catch (e: Exception) {
                     e.printStackTrace()
+                    ConnectionDiagnostics.error("加密握手失败", e)
                     luminaRelaySession.server.disconnect("Encryption handshake failed")
                 }
                 return true
@@ -103,6 +115,9 @@ open class EncryptedLoginPacketListener : LuminaRelayPacketListener {
 
             val packet = RequestNetworkSettingsPacket()
             packet.protocolVersion = luminaRelaySession.server.codec.protocolVersion
+            ConnectionDiagnostics.event(
+                "向目标服请求网络设置", "上报协议=${packet.protocolVersion}"
+            )
             luminaRelaySession.serverBoundImmediately(packet)
         }
     }

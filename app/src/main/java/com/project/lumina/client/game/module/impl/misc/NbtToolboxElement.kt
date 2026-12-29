@@ -23,13 +23,21 @@
  */
 package com.project.lumina.client.game.module.impl.misc
 
+import android.content.Intent
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.project.lumina.client.activity.BoxFilePickerActivity
+import com.project.lumina.client.application.AppContext
 import com.project.lumina.client.constructors.CheatCategory
 import com.project.lumina.client.constructors.Element
 import com.project.lumina.client.game.InterceptablePacket
+import com.project.lumina.client.game.module.impl.misc.toolbox.BoxFileParser
+import com.project.lumina.client.game.module.impl.misc.toolbox.BoxFileStore
+import com.project.lumina.client.game.module.impl.misc.toolbox.ChineseNames
+import com.project.lumina.client.game.module.impl.misc.toolbox.NbtNode
+import com.project.lumina.client.game.module.impl.misc.toolbox.NbtTree
 import com.project.lumina.client.overlay.manager.OverlayManager
 import com.project.lumina.client.overlay.mods.ToolboxFloatingButton
 import com.project.lumina.client.overlay.mods.ToolboxPanelOverlay
@@ -68,6 +76,28 @@ class NbtToolboxElement : Element(
     var craftArmed by mutableStateOf(false)
         private set
 
+    /** NBT tree editor state (B). Root is mutated by the panel. */
+    var editorRoot by mutableStateOf<NbtNode?>(null)
+        private set
+    var editorSourceLabel by mutableStateOf("未载入")
+        private set
+    private var editorSnapshot: NbtNode? = null
+
+    /** Box-file import state (C). */
+    class BoxPreview(
+        val fileName: String,
+        val root: NbtNode,
+        val interpreted: NbtTree.Interpreted,
+        val sourceDescription: String
+    )
+
+    var boxPreview by mutableStateOf<BoxPreview?>(null)
+        private set
+    var boxError by mutableStateOf<String?>(null)
+        private set
+    var recentBoxes by mutableStateOf<List<BoxFileStore.RecentBox>>(emptyList())
+        private set
+
     private var floatingButton: ToolboxFloatingButton? = null
     private var panel: ToolboxPanelOverlay? = null
 
@@ -92,12 +122,16 @@ class NbtToolboxElement : Element(
 
     private fun showPanel() {
         if (panel != null) return
+        refreshRecentBoxes()
         val overlay = ToolboxPanelOverlay(this) { panel = null }
         panel = overlay
         OverlayManager.showOverlayWindow(overlay)
     }
 
     private fun hidePanel() {
+        // Clear the reference too: dismissOverlayWindow does not run
+        // the overlay's onDismiss callback, and showPanel() would
+        // otherwise think the panel is still up (box import flow).
         panel?.let { OverlayManager.dismissOverlayWindow(it) }
         panel = null
     }
@@ -177,11 +211,17 @@ class NbtToolboxElement : Element(
     }
 
     fun giveItem(definition: ItemDefinition, count: Int, toBackpack: Boolean) {
-        if (!isSessionCreated) return feedback("还没进服")
+        if (!isSessionCreated) return feedback("还没进服，先进服再刷物品")
         val item = ItemData.builder()
             .definition(definition)
             .count(count.coerceIn(1, 64))
             .build()
+        giveItemData(item, toBackpack)
+    }
+
+    /** Shared give path for plain items, edited NBT and box files. */
+    fun giveItemData(item: ItemData, toBackpack: Boolean) {
+        if (!isSessionCreated) return feedback("还没进服，先进服再刷物品")
         if (!toBackpack) {
             reportHeldItem(item)
             feedback("已刷到手持: ${describe(item)}（信任型服务端才生效，未实测）")
@@ -190,7 +230,7 @@ class NbtToolboxElement : Element(
         val inventory = session.localPlayer.inventory
         val slot = (0 until 36).firstOrNull {
             inventory.content[it].isNull || inventory.content[it].count == 0
-        } ?: return feedback("背包没有空格")
+        } ?: return feedback("背包没有空格，先腾一个格子")
         val old = inventory.content[slot]
         inventory.content[slot] = item
         // Tell the server via a normal inventory transaction and refresh
@@ -209,11 +249,10 @@ class NbtToolboxElement : Element(
         feedback("已刷到背包槽位 $slot: ${describe(item)}（信任型服务端才生效，未实测）")
     }
 
-    fun enchantCatalog(): List<Pair<String, Short>> =
-        ENCHANT_IDS.entries.map { it.key to it.value }.sortedBy { it.second }
+    /** Full enchant catalog with Chinese names (D). */
+    fun enchantCatalog(): List<ChineseNames.EnchantInfo> = ChineseNames.ENCHANTS
 
-    fun enchantName(id: Short): String =
-        ENCHANT_IDS.entries.firstOrNull { it.value == id }?.key ?: "id$id"
+    fun enchantName(id: Short): String = ChineseNames.enchantChinese(id)
 
     fun heldEnchants(): List<Pair<Short, Short>> {
         if (!isSessionCreated) return emptyList()
@@ -283,6 +322,192 @@ class NbtToolboxElement : Element(
         feedback("已改名: $name（信任型服务端才生效，未实测）")
     }
 
+    // ---- B: NBT tree editor ----
+
+    val isInServer: Boolean get() = isSessionCreated
+
+    fun loadHeldIntoEditor() {
+        if (!isSessionCreated) {
+            return feedback("还没进服：可以先点「新建潜影盒/箱子模板」编辑，进服后再应用到手持")
+        }
+        val hand = session.localPlayer.inventory.hand
+        if (hand.isNull || hand.count == 0) {
+            return feedback("手里没东西：先拿着物品再载入，或点「新建潜影盒/箱子模板」")
+        }
+        setEditorRoot(NbtTree.rootFromItem(hand), "手持 ${describe(hand)}")
+        feedback("已载入手持物品到 NBT 树")
+    }
+
+    fun loadEditorTemplate(shulker: Boolean) {
+        setEditorRoot(
+            NbtTree.template(shulker),
+            if (shulker) "新建空白潜影盒模板" else "新建空白箱子模板"
+        )
+        feedback("已新建${if (shulker) "潜影盒" else "箱子"}模板，编辑后点「应用到手持」")
+    }
+
+    fun setEditorRoot(root: NbtNode, sourceLabel: String) {
+        editorRoot = root
+        editorSnapshot = root.deepCopy()
+        editorSourceLabel = sourceLabel
+    }
+
+    /** Reset = restore the snapshot taken when the root was loaded. */
+    fun resetEditor() {
+        val snapshot = editorSnapshot ?: return feedback("还没载入任何物品，无可重置")
+        editorRoot = snapshot.deepCopy()
+        feedback("已重置到载入时的状态（$editorSourceLabel）")
+    }
+
+    fun applyEditorToHand() {
+        val root = editorRoot ?: return feedback("NBT 树是空的，先载入手持或新建模板")
+        applyInterpretedToHand(NbtTree.interpret(root))
+    }
+
+    private fun applyInterpretedToHand(interpreted: NbtTree.Interpreted) {
+        val item = buildItem(interpreted) ?: return
+        giveItemData(item, toBackpack = false)
+        if (interpreted.warnings.isNotEmpty()) {
+            feedback(
+                "已应用到手持: ${describe(item)}；注意：" +
+                    interpreted.warnings.joinToString("；") +
+                    "（Block/WasPickedUp 仅展示不应用）"
+            )
+        }
+    }
+
+    /**
+     * Interpreted fields -> ItemData using the session registry.
+     * Null + feedback when not in a server or the id is unknown here.
+     */
+    fun buildItem(interpreted: NbtTree.Interpreted): ItemData? {
+        if (!isSessionCreated) {
+            feedback("还没进服：物品列表来自服务器注册表，进服后才能应用/刷出")
+            return null
+        }
+        val identifier = interpreted.identifier ?: run {
+            feedback("没有物品 id，无法应用")
+            return null
+        }
+        val definition = itemDefinitions.firstOrNull { it.identifier == identifier }
+            ?: run {
+                feedback(
+                    "当前服务器物品列表里没有 $identifier" +
+                        "（版本对不上或 id 写错了），已取消"
+                )
+                return null
+            }
+        return ItemData.builder()
+            .definition(definition)
+            .count(interpreted.count)
+            .damage(interpreted.damage)
+            .tag(interpreted.tag)
+            .build()
+    }
+
+    // ---- C: box-file import ----
+
+    fun refreshRecentBoxes() {
+        recentBoxes = runCatching { BoxFileStore.list() }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Hide the panel (overlay would cover the system picker) and open
+     * SAF via the trampoline activity; result reopens the panel.
+     */
+    fun requestBoxImport() {
+        BoxFilePickerActivity.pendingCallback = { fileName, content, error ->
+            when {
+                content != null -> onBoxText(fileName ?: "盒子文件", content, saveRecent = true)
+                error != null -> {
+                    boxError = error
+                    feedback(error)
+                }
+            }
+            showPanel()
+        }
+        hidePanel()
+        try {
+            val intent = Intent(AppContext.instance, BoxFilePickerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            AppContext.instance.startActivity(intent)
+        } catch (e: Exception) {
+            BoxFilePickerActivity.pendingCallback = null
+            boxError = "打不开文件选择器：${e.message}。也可以把盒子内容粘贴到下方文本框解析。"
+            feedback(boxError!!)
+            showPanel()
+        }
+    }
+
+    /** Parse box text (from SAF, recent cache, or pasted text). */
+    fun onBoxText(fileName: String, content: String, saveRecent: Boolean) {
+        when (val outcome = BoxFileParser.parse(fileName, content)) {
+            is BoxFileParser.Outcome.Ok -> {
+                val result = outcome.result
+                boxPreview = BoxPreview(
+                    fileName, result.root, result.interpreted, result.sourceDescription
+                )
+                boxError = null
+                if (saveRecent) {
+                    recentBoxes = runCatching {
+                        BoxFileStore.save(fileName, content)
+                    }.getOrDefault(recentBoxes)
+                }
+                val id = result.interpreted.identifier ?: ""
+                feedback(
+                    "已解析 $fileName：${ChineseNames.itemLabel(id)} x${result.interpreted.count}" +
+                        "（${result.sourceDescription}），点「刷到手持」"
+                )
+            }
+            is BoxFileParser.Outcome.Failed -> {
+                boxPreview = null
+                boxError = outcome.chineseError
+                feedback("盒子文件解析失败，看面板里的说明")
+            }
+        }
+    }
+
+    fun loadRecentBox(box: BoxFileStore.RecentBox) {
+        val content = BoxFileStore.read(box)
+        if (content == null) {
+            boxError = "最近导入的缓存读不到了（${box.displayName}），请重新导入文件"
+            refreshRecentBoxes()
+            return
+        }
+        onBoxText(box.displayName, content, saveRecent = false)
+    }
+
+    fun deleteRecentBox(box: BoxFileStore.RecentBox) {
+        recentBoxes = runCatching { BoxFileStore.delete(box) }.getOrDefault(recentBoxes)
+        feedback("已删除最近导入：${box.displayName}")
+    }
+
+    fun applyBoxPreview(toBackpack: Boolean) {
+        val preview = boxPreview ?: return feedback("还没导入盒子文件")
+        val item = buildItem(preview.interpreted) ?: return
+        giveItemData(item, toBackpack)
+        if (preview.interpreted.warnings.isNotEmpty()) {
+            feedback(
+                "已刷出 ${describe(item)}；注意：" +
+                    preview.interpreted.warnings.joinToString("；")
+            )
+        }
+    }
+
+    /** Send the parsed box into the NBT tree editor for tweaking. */
+    fun editBoxInTree() {
+        val preview = boxPreview ?: return feedback("还没导入盒子文件")
+        val root = preview.root.deepCopy()
+        if (root.name != "Root") root.name = "Root"
+        setEditorRoot(root, "盒子文件 ${preview.fileName}")
+        feedback("已把盒子放进 NBT 树，切到「NBT树」页编辑")
+    }
+
+    fun clearBoxPreview() {
+        boxPreview = null
+        boxError = null
+    }
+
     // ---- Fallback chat commands ----
 
     private fun handleCommand(message: String) {
@@ -295,7 +520,11 @@ class NbtToolboxElement : Element(
             args.size >= 2 && args[0] == ".nbt" && args[1] == "craft" ->
                 armCraft(args.getOrNull(2)?.toIntOrNull() ?: 1)
             args.size >= 3 && args[0] == ".enchant" -> {
-                val enchId = ENCHANT_IDS[args[1].lowercase()] ?: args[1].toShortOrNull()
+                val enchId = ENCHANT_IDS[args[1].lowercase()]
+                    ?: ChineseNames.ENCHANTS.firstOrNull {
+                        it.chinese == args[1] || it.aliases.split(" ").contains(args[1])
+                    }?.id
+                    ?: args[1].toShortOrNull()
                 val level = args[2].toIntOrNull()
                 if (enchId == null || level == null) {
                     feedback("用法: .enchant <附魔名|id> <等级>")
@@ -376,7 +605,10 @@ class NbtToolboxElement : Element(
 
     private fun describe(item: ItemData): String {
         val tagKeys = item.tag?.keys?.joinToString(",") ?: "无NBT"
-        return "${item.definition.identifier} x${item.count} [$tagKeys]"
+        val zh = ChineseNames.itemChinese(item.definition.identifier)
+        val label = if (zh != null) "$zh ${item.definition.identifier}"
+            else item.definition.identifier
+        return "$label x${item.count} [$tagKeys]"
     }
 
     private fun feedback(message: String) {

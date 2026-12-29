@@ -25,6 +25,7 @@ import com.project.lumina.client.model.CaptureModeModel
 import com.project.lumina.client.overlay.manager.OverlayManager
 
 import com.project.lumina.relay.LuminaRelay
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
 import com.project.lumina.relay.LuminaRelaySession
 import com.project.lumina.relay.address.LuminaAddress
 import com.project.lumina.relay.definition.Definitions
@@ -61,6 +62,26 @@ class Services : Service() {
         var isLaunchingMinecraft by mutableStateOf(false)
         var currentServerHostName: String = ""
 
+        /**
+         * PatchworkToolbox: one-tap stop used by the diagnostics
+         * page. Releases the UDP 19132 listener and dismisses
+         * overlays even if the UI was closed with the foreground
+         * service (and relay) still running.
+         */
+        fun forceStop(context: Context) {
+            ConnectionDiagnostics.event("一键停止中继", "isActive=$isActive")
+            if (!isActive) {
+                // Service not running: starting it just to stop it
+                // would trip the foreground-service start deadline.
+                handler.post { OverlayManager.dismiss() }
+                ConnectionDiagnostics.setRelayState(false, null, null)
+                return
+            }
+            val intent = Intent(ACTION_CAPTURE_STOP)
+            intent.setPackage(context.packageName)
+            context.startForegroundService(intent)
+        }
+
         fun toggle(context: Context, captureModeModel: CaptureModeModel) {
             if (!isActive) {
                 val intent = Intent(ACTION_CAPTURE_START)
@@ -83,6 +104,11 @@ class Services : Service() {
             val tokenCacheFile = File(context.cacheDir, "token_cache.json")
 
             isActive = true
+            ConnectionDiagnostics.event(
+                "中继服务启动",
+                "目标服=${captureModeModel.serverHostName}:${captureModeModel.serverPort} " +
+                    "账号模式=${if (AccountManager.currentAccount == null) "自签名(无Xbox账号)" else "Xbox"}"
+            )
             currentServerHostName = captureModeModel.serverHostName
             PresenceStateManager.setServerInfo(captureModeModel.serverHostName, captureModeModel.serverPort)
             PresenceStateManager.onRelayStarted()
@@ -153,12 +179,14 @@ class Services : Service() {
                     }
                 }.exceptionOrNull()?.let {
                     it.printStackTrace()
+                    ConnectionDiagnostics.error("中继启动失败", it)
                     context.toast("Start LuminaRelay error: ${it.stackTraceToString()}")
                 }
             }
         }
 
         private fun off() {
+            ConnectionDiagnostics.event("中继服务停止", "释放监听端口并隐藏悬浮窗")
             thread(name = "LuminaRelayThread") {
                 GameManager.saveConfig()
                 isActive = false
@@ -207,6 +235,21 @@ class Services : Service() {
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
+    }
+
+    /**
+     * PatchworkToolbox fix: this foreground service previously had
+     * no stopWithTask/onTaskRemoved, so swiping the app away left
+     * the relay listening on UDP 19132 and overlays on screen —
+     * "closed the toolbox but MC still cannot load". Stop the
+     * relay and release the port when the task is removed.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        ConnectionDiagnostics.event("应用任务被移除", "自动停止中继并释放19132端口")
+        off()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onCreate() {

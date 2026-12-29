@@ -2,6 +2,7 @@ package com.project.lumina.relay.listener
 
 import com.project.lumina.relay.LuminaRelaySession
 import com.project.lumina.relay.definition.Definitions
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec
 import org.cloudburstmc.protocol.bedrock.codec.v313.serializer.BiomeDefinitionListSerializer_v313
 import org.cloudburstmc.protocol.bedrock.codec.v729.serializer.InventoryContentSerializer_v729
@@ -40,6 +41,13 @@ class AutoCodecPacketListener(
         if (packet is RequestNetworkSettingsPacket) {
             val protocolVersion = packet.protocolVersion
             val bedrockCodec = patchCodecIfNeeded(pickProtocolCodec(protocolVersion))
+            // Record reported-vs-selected: a fallback (e.g. client
+            // newer than the newest codec) is a prime hang suspect.
+            ConnectionDiagnostics.setProtocol(
+                protocolVersion,
+                bedrockCodec.protocolVersion,
+                bedrockCodec.minecraftVersion
+            )
             luminaRelaySession.server.codec = bedrockCodec
             luminaRelaySession.server.peer.codecHelper.apply {
                 itemDefinitions = Definitions.itemDefinitions
@@ -60,6 +68,10 @@ class AutoCodecPacketListener(
 
             luminaRelaySession.clientBoundImmediately(networkSettingsPacket)
             luminaRelaySession.server.setCompression(PacketCompressionAlgorithm.ZLIB)
+            ConnectionDiagnostics.event(
+                "回复MC网络设置",
+                "压缩阈值=0 算法=ZLIB (中继对MC侧)"
+            )
             return true
         }
         return false

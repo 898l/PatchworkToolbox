@@ -3,6 +3,8 @@ package com.project.lumina.relay
 import com.project.lumina.relay.LuminaRelaySession.ClientSession
 import com.project.lumina.relay.address.LuminaAddress
 import com.project.lumina.relay.address.inetSocketAddress
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
+import org.cloudburstmc.protocol.bedrock.netty.codec.packet.BedrockPacketCodec
 import io.netty.bootstrap.Bootstrap
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.channel.Channel
@@ -61,10 +63,23 @@ class LuminaRelay(
 
         this.remoteAddress = remoteAddress
 
+        // Route codec decode failures (packet forwarded raw, see
+        // BedrockPacketCodec) into the diagnostics timeline.
+        BedrockPacketCodec.setDecodeFailureListener { packetId, detail ->
+            ConnectionDiagnostics.decodeFailure(packetId, detail)
+        }
+        ConnectionDiagnostics.reset("中继启动")
+        ConnectionDiagnostics.event(
+            "中继启动",
+            "监听=${localAddress.hostName}:${localAddress.port}(UDP) " +
+                "目标服=${remoteAddress.hostName}:${remoteAddress.port}"
+        )
+
         advertisement
             .ipv4Port(localAddress.port)
             .ipv6Port(localAddress.port)
 
+        try {
         ServerBootstrap()
             .group(eventLoopGroup)
             .channelFactory(RakChannelFactory.server(NioDatagramChannel::class.java))
@@ -93,11 +108,38 @@ class LuminaRelay(
                 it.channel().pipeline().remove(RakServerRateLimiter.NAME)
                 channelFuture = it
             }
+        } catch (t: Throwable) {
+            // e.g. BindException when MC (local world / LAN server)
+            // or another app already holds UDP 19132.
+            ConnectionDiagnostics.setRelayState(
+                false,
+                "${localAddress.hostName}:${localAddress.port}",
+                "${remoteAddress.hostName}:${remoteAddress.port}"
+            )
+            ConnectionDiagnostics.error("中继绑定失败", t)
+            throw t
+        }
+
+        ConnectionDiagnostics.setRelayState(
+            true,
+            "${localAddress.hostName}:${localAddress.port}",
+            "${remoteAddress.hostName}:${remoteAddress.port}"
+        )
+        ConnectionDiagnostics.event(
+            "中继监听就绪",
+            "已占用UDP ${localAddress.port}; MC需连 localhost:${localAddress.port} 才会经中继," +
+                "本地世界不经中继且可能与此端口冲突"
+        )
 
         return this
     }
 
     internal fun connectToServer(onSessionCreated: ClientSession.() -> Unit) {
+        ConnectionDiagnostics.event(
+            "中继连接目标服",
+            "RakNet连接 ${remoteAddress?.hostName}:${remoteAddress?.port} " +
+                "raknetProtocol=${luminaRelaySession?.server?.codec?.raknetProtocolVersion}"
+        )
         val clientGUID = Random.nextLong()
 
         Bootstrap()
@@ -138,5 +180,7 @@ class LuminaRelay(
         }
         channelFuture = null
         luminaRelaySession = null
+        ConnectionDiagnostics.setRelayState(false, null, null)
+        ConnectionDiagnostics.event("中继停止", "监听端口已释放")
     }
 }

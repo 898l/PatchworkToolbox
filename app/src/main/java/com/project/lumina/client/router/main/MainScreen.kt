@@ -2,6 +2,9 @@ package com.project.lumina.client.router.main
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.twotone.Home
@@ -17,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.project.lumina.client.R
+import com.project.lumina.client.overlay.mods.DiagnosticsDialogEntry
 import com.project.lumina.client.overlay.mods.SimpleOverlayNotification
 
 import com.project.lumina.client.viewmodel.MainScreenViewModel
@@ -51,5 +55,13 @@ fun MainScreen() {
         Box(modifier = Modifier.zIndex(10f)) {
             SimpleOverlayNotification.Content()
         }
+
+        // PatchworkToolbox: diagnostics reachable before relay start
+        DiagnosticsDialogEntry(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .zIndex(11f)
+        )
     }
 }

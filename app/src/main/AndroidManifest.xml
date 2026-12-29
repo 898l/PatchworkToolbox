@@ -85,6 +85,13 @@
         </activity>
         <activity android:name=".activity.CrashHandlerActivity" />
 
+        <!-- PatchworkToolbox: transparent SAF trampoline for box files -->
+        <activity
+            android:name=".activity.BoxFilePickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".activity.DiscordLoginActivity"
             android:exported="false"

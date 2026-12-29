@@ -20,7 +20,9 @@ import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.project.lumina.client.application.AppContext
 import com.project.lumina.client.constructors.GameManager
+import com.project.lumina.client.overlay.mods.DiagnosticsFloatingButton
 import com.project.lumina.client.overlay.mods.DummyOverlay
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
 import com.project.lumina.client.service.Services
 import com.project.lumina.client.ui.theme.LuminaClientTheme
 
@@ -45,6 +47,8 @@ object OverlayManager {
 
             if (!Services.RemisOnline) {
                 add(OverlayButton())
+                // PatchworkToolbox: always-available diagnostics entry
+                add(DiagnosticsFloatingButton())
                 addAll(
                     GameManager
                         .elements
@@ -76,6 +80,7 @@ object OverlayManager {
 
     fun show(context: Context) {
         currentContext = context
+        ConnectionDiagnostics.setOverlayState(true, "窗口数=${overlayWindows.size}")
 
         overlayWindows.forEach {
             showOverlayWindow(context, it)
@@ -85,6 +90,7 @@ object OverlayManager {
     }
 
     fun dismiss() {
+        ConnectionDiagnostics.setOverlayState(false, "OverlayManager.dismiss")
         val context = currentContext
         if (context != null) {
             overlayWindows.forEach {

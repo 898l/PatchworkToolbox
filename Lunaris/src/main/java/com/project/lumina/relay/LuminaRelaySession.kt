@@ -1,5 +1,6 @@
 package com.project.lumina.relay
 
+import com.project.lumina.relay.diagnostics.ConnectionDiagnostics
 import com.project.lumina.relay.handler.SessionCloseHandler
 import com.project.lumina.relay.listener.LuminaRelayPacketListener
 import io.netty.util.internal.PlatformDependent
@@ -16,6 +17,19 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
     val listeners: MutableList<LuminaRelayPacketListener> = ArrayList()
     private val packetQueue: Queue<Pair<BedrockPacket, Boolean>> = PlatformDependent.newMpscQueue()
 
+    /** Listener-error keys already reported, so a per-packet throw cannot flood diagnostics. */
+    private val reportedListenerErrors: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+
+    init {
+        // ServerSession faces the MC client: its creation means MC
+        // actually connected to the relay (vs. local-world loading,
+        // where this never happens).
+        ConnectionDiagnostics.onClientSessionCreated(
+            "from=${peer.socketAddress} subClientId=$subClientId"
+        )
+    }
+
     var client: ClientSession? = null
         internal set(value) {
             value?.apply {
@@ -30,6 +44,10 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
                     if (immediate) sendPacketImmediately(packet) else sendPacket(packet)
                 }
                 packetQueue.clear()
+                ConnectionDiagnostics.onServerConnected(
+                    "to=${peer.socketAddress} codec=${codec.protocolVersion}" +
+                        " queuedPacketsFlushed"
+                )
             }
             field = value
         }
@@ -44,18 +62,52 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
         client?.sendPacketImmediately(packet) ?: packetQueue.add(packet to true)
 
     private fun createDisconnectHandler(isServer: Boolean) = SessionCloseHandler { reason ->
+        ConnectionDiagnostics.onDisconnect(
+            "${if (isServer) "目标服侧" else "MC侧"}: $reason"
+        )
         runCatching {
             (if (isServer) server else client)?.disconnect()
             listeners.forEach { it.onDisconnect(reason) }
         }
     }
 
+    /**
+     * NOTE on naming: the listener callbacks are origin-based, not
+     * destination-based. beforeClientBound fires for packets that
+     * came FROM the MC client (forwarded serverBound);
+     * beforeServerBound fires for packets that came FROM the target
+     * server (forwarded clientBound). [direction] records the true
+     * origin for diagnostics.
+     */
     private fun processPacket(wrapper: BedrockPacketWrapper,
+                              direction: ConnectionDiagnostics.Direction,
                               beforeFunc: (LuminaRelayPacketListener) -> Boolean,
                               sendFunc: (BedrockPacket) -> Unit,
                               afterFunc: (LuminaRelayPacketListener) -> Unit) {
-        listeners.forEach {
-            runCatching { if (beforeFunc(it)) return }
+        val packetName = wrapper.packet.javaClass.simpleName
+        ConnectionDiagnostics.packet(direction, packetName)
+
+        listeners.forEach { listener ->
+            val intercepted = runCatching { beforeFunc(listener) }
+                .onFailure { error ->
+                    val key = "${listener.javaClass.simpleName}:$packetName:${error.javaClass.simpleName}"
+                    if (reportedListenerErrors.add(key)) {
+                        ConnectionDiagnostics.error(
+                            "监听器异常(包继续转发)",
+                            IllegalStateException(
+                                "${listener.javaClass.simpleName} 处理 $packetName 时抛出: ${error.message}",
+                                error
+                            )
+                        )
+                    }
+                }
+                .getOrDefault(false)
+            if (intercepted) {
+                ConnectionDiagnostics.intercepted(
+                    direction, packetName, listener.javaClass.simpleName
+                )
+                return
+            }
         }
 
         runCatching {
@@ -64,6 +116,7 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
                 packetId = wrapper.packetId
             }.let(sendFunc)
         }.onFailure {
+            ConnectionDiagnostics.error("转发失败 ${direction.label} $packetName", it)
             if (it is NoClassDefFoundError && it.message?.contains("java/awt/Color") == true) {
                 return
             }
@@ -79,6 +132,7 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
 
         override fun onPacket(wrapper: BedrockPacketWrapper) = processPacket(
             wrapper,
+            ConnectionDiagnostics.Direction.FROM_CLIENT,
             { it.beforeClientBound(wrapper.packet) },
             ::serverBound,
             { it.afterClientBound(wrapper.packet) }
@@ -90,6 +144,7 @@ class LuminaRelaySession(peer: BedrockPeer, subClientId: Int, val luminaRelay: L
 
         override fun onPacket(wrapper: BedrockPacketWrapper) = processPacket(
             wrapper,
+            ConnectionDiagnostics.Direction.FROM_SERVER,
             { it.beforeServerBound(wrapper.packet) },
             ::clientBound,
             { it.afterServerBound(wrapper.packet) }

@@ -22,6 +22,22 @@ public abstract class BedrockPacketCodec extends MessageToMessageCodec<ByteBuf, 
     private static final InternalLogger log = InternalLoggerFactory.getInstance(BedrockPacketCodec.class);
     public static final String NAME = "bedrock-packet-codec";
 
+    /**
+     * PatchworkToolbox: notified when a packet cannot be decoded by
+     * the selected codec's serializer and is passed through raw
+     * (see decode). Lets the relay diagnostics timeline record it
+     * without this module depending on the relay.
+     */
+    public interface DecodeFailureListener {
+        void onDecodeFailure(int packetId, String detail);
+    }
+
+    private static volatile DecodeFailureListener decodeFailureListener;
+
+    public static void setDecodeFailureListener(DecodeFailureListener listener) {
+        decodeFailureListener = listener;
+    }
+
     private BedrockCodec codec = BedrockCompat.CODEC;
     private BedrockCodecHelper helper = codec.createHelper();
 
@@ -72,10 +88,39 @@ public abstract class BedrockPacketCodec extends MessageToMessageCodec<ByteBuf, 
             wrapper.setPacket(this.codec.tryDecode(helper, msg, wrapper.getPacketId(), this.inboundRecipient));
             out.add(wrapper.retain());
         } catch (Throwable t) {
-            if (log.isDebugEnabled()) {
-                log.debug("Failed to decode packet", t);
+            // PatchworkToolbox fix: previously a decode failure threw
+            // out of the pipeline and the packet was silently lost —
+            // it never reached the relay's forwarding code, so a
+            // single unparseable login/spawn packet (serializer
+            // mismatch, java.awt.Color on Android, multi-version
+            // server variant fields) hung the client loading screen
+            // forever while the server believed it had been sent.
+            // The relay forwards raw bytes anyway; decoding is only
+            // for observation. So pass the packet through as an
+            // UnknownPacket carrying the exact payload instead.
+            // Header decoding is trivial (varint) and happens before
+            // this point; if even that failed there is nothing sane
+            // to forward, so only recover when a packet id is known.
+            if (wrapper.getHeaderLength() <= 0) {
+                throw t;
             }
-            throw t;
+            log.warn("Failed to decode packet id {} with codec {}, forwarding raw",
+                    wrapper.getPacketId(), this.codec.getProtocolVersion(), t);
+            DecodeFailureListener listener = decodeFailureListener;
+            if (listener != null) {
+                try {
+                    listener.onDecodeFailure(wrapper.getPacketId(),
+                            t.getClass().getSimpleName() + ": " + t.getMessage());
+                } catch (Throwable ignored) {
+                    // Diagnostics must never break forwarding.
+                }
+            }
+            UnknownPacket unknown = new UnknownPacket();
+            unknown.setPacketId(wrapper.getPacketId());
+            unknown.setPayload(wrapper.getPacketBuffer().retainedSlice()
+                    .skipBytes(wrapper.getHeaderLength()));
+            wrapper.setPacket(unknown);
+            out.add(wrapper.retain());
         } finally {
             wrapper.release();
         }

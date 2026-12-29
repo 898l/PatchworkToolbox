@@ -27,8 +27,8 @@ android {
         applicationId = "com.project.lumina.client"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "4.1.8.2-patchwork2"
+        versionCode = 15
+        versionName = "4.1.8.2-patchwork3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
