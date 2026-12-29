@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">Lumina Client</string>
+    <string name="app_name" translatable="false">PatchworkToolbox</string>
     <string name="home">ホーム</string>
     <string name="what_is_this">これは何？</string>
     <string name="introduction">LuminaClientは、MITM攻撃を使用して実装されたMinecraft Bedrockプラグインで、ゲームのメモリを変更せずにチートを可能にします。</string>
