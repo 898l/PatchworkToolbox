@@ -6,7 +6,8 @@
  * item spawning (Chinese names), enchantment editing (Chinese
  * names), an NBT tree editor (expand/collapse, typed nodes,
  * Mojangson text editing, reset — modelled on the old Toolbox
- * editor) and shulker-box file import (.txt/.lua via SAF).
+ * editor) and shulker-box import (pick a folder once via the system
+ * folder picker, then tap .txt/.lua files from a scrollable list).
  * Chat commands (.nbt/.enchant/.give) remain a fallback only.
  * Item choices come from the session item registry the server sent
  * (StartGamePacket / ItemComponentPacket), so the list always
@@ -150,7 +151,10 @@ class ToolboxPanelOverlay(
 
     @Composable
     override fun Content() {
-        var tab by remember { mutableStateOf(0) }
+        // Tab lives in the element so returning from the system
+        // folder/file picker lands back on the same tab.
+        var tab by remember { mutableStateOf(element.panelTab) }
+        LaunchedEffect(tab) { element.panelTab = tab }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -973,18 +977,34 @@ private fun MojangsonDialog(
 @Composable
 private fun BoxTab(element: NbtToolboxElement, goToTree: () -> Unit) {
     var pasteText by remember { mutableStateOf("") }
+    var folderQuery by remember { mutableStateOf("") }
     val preview = element.boxPreview
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(
-            "加载原 Toolbox 的盒子文件（.txt/.lua 潜影盒）：支持纯 Mojangson/SNBT、JSON，" +
-                "以及 lua 里 return/赋值的表、字符串里嵌的 SNBT。只解析数据，不运行 lua 代码。",
+            "加载原 Toolbox 的盒子文件（.txt/.lua 潜影盒）：选一次盒子所在文件夹，" +
+                "之后这里直接列出全部盒子、上下翻、点一个加载。只解析数据，不运行 lua 代码。",
             color = Color(0xFFBDBDBD),
             fontSize = 12.sp
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { element.requestBoxImport() }) {
-                Text("添加：选择盒子文件")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            Button(onClick = { element.requestBoxFolderPick() }) {
+                Text(
+                    if (element.boxFolderName == null) "添加：选择盒子文件夹"
+                    else "更换文件夹"
+                )
+            }
+            if (element.boxFolderName != null) {
+                OutlinedButton(
+                    onClick = { element.refreshBoxFolder() },
+                    enabled = !element.boxFolderScanning
+                ) { Text("刷新列表") }
+            }
+            OutlinedButton(onClick = { element.requestBoxImport() }) {
+                Text("单个文件导入（备用）")
             }
             if (preview != null) {
                 OutlinedButton(onClick = { element.clearBoxPreview() }) {
@@ -993,10 +1013,124 @@ private fun BoxTab(element: NbtToolboxElement, goToTree: () -> Unit) {
             }
         }
         Text(
-            "点选择后面板会先收起，选完文件自动回来；若没回来，点悬浮「工具箱」按钮。",
+            "点选择后面板会先收起，选完自动回来并列出盒子；若没回来，点悬浮「工具箱」按钮。" +
+                "文件夹只选一次，授权会记住，下次打开直接列。",
             color = Color(0xFF9E9E9E),
             fontSize = 11.sp
         )
+        // ---- Folder box list (old Toolbox "添加" popup style) ----
+        Spacer(Modifier.height(10.dp))
+        when {
+            element.boxFolderName == null -> Text(
+                "还没选盒子文件夹。点上方「添加：选择盒子文件夹」，用系统选择器选到" +
+                    "放盒子文件（.txt/.lua）的那个文件夹，子文件夹里的也会一并列出。",
+                color = Color(0xFFFFCC80),
+                fontSize = 12.sp
+            )
+            else -> {
+                Text(
+                    "文件夹：${element.boxFolderName}" +
+                        if (element.boxFolderScanning) "（扫描中…）"
+                        else "（${element.boxFolderFiles.size} 个盒子）",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                element.boxFolderNotice?.let { notice ->
+                    Text(notice, color = Color(0xFFFFCC80), fontSize = 12.sp)
+                }
+                if (element.boxFolderFiles.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = folderQuery,
+                        onValueChange = { folderQuery = it },
+                        label = { Text("搜索盒子文件名") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val shown = element.boxFolderFiles.filter {
+                        folderQuery.isBlank() ||
+                            it.displayName.contains(folderQuery, ignoreCase = true) ||
+                            it.relativeDir.contains(folderQuery, ignoreCase = true)
+                    }
+                    if (shown.isEmpty()) {
+                        Text(
+                            "没有匹配「$folderQuery」的盒子，换个关键词或清空搜索。",
+                            color = Color(0xFF9E9E9E),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    } else {
+                        val dateFormat = remember {
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 160.dp, max = 340.dp)
+                                .background(
+                                    Color(0xFF26262E),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            itemsIndexed(
+                                shown,
+                                key = { _, file -> file.uriString }
+                            ) { _, file ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { element.loadBoxFolderFile(file) }
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            file.displayName,
+                                            color = Color.White,
+                                            fontSize = 14.sp
+                                        )
+                                        val meta = buildString {
+                                            if (file.relativeDir.isNotEmpty()) {
+                                                append(file.relativeDir).append(" · ")
+                                            }
+                                            if (file.sizeBytes >= 0) {
+                                                append(formatBoxSize(file.sizeBytes))
+                                            }
+                                            if (file.modifiedMillis > 0) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append(
+                                                    dateFormat.format(
+                                                        Date(file.modifiedMillis)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                meta,
+                                                color = Color(0xFF9E9E9E),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { element.loadBoxFolderFile(file) }
+                                    ) { Text("加载") }
+                                }
+                            }
+                        }
+                        Text(
+                            "点任意一个直接加载预览，不用再逐个走文件选择器。列表可上下翻。",
+                            color = Color(0xFF9E9E9E),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
         element.boxError?.let { err ->
             Spacer(Modifier.height(8.dp))
             Text(err, color = Color(0xFFEF9A9A), fontSize = 13.sp)
@@ -1112,4 +1246,10 @@ private fun BoxTab(element: NbtToolboxElement, goToTree: () -> Unit) {
             enabled = pasteText.isNotBlank()
         ) { Text("解析粘贴内容") }
     }
+}
+
+private fun formatBoxSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> String.format(Locale.CHINA, "%.1f KB", bytes / 1024.0)
+    else -> String.format(Locale.CHINA, "%.1f MB", bytes / (1024.0 * 1024.0))
 }

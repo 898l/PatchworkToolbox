@@ -24,6 +24,9 @@
 package com.project.lumina.client.game.module.impl.misc
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +38,7 @@ import com.project.lumina.client.constructors.Element
 import com.project.lumina.client.game.InterceptablePacket
 import com.project.lumina.client.game.module.impl.misc.toolbox.BoxFileParser
 import com.project.lumina.client.game.module.impl.misc.toolbox.BoxFileStore
+import com.project.lumina.client.game.module.impl.misc.toolbox.BoxFolderStore
 import com.project.lumina.client.game.module.impl.misc.toolbox.ChineseNames
 import com.project.lumina.client.game.module.impl.misc.toolbox.NbtNode
 import com.project.lumina.client.game.module.impl.misc.toolbox.NbtTree
@@ -98,6 +102,22 @@ class NbtToolboxElement : Element(
     var recentBoxes by mutableStateOf<List<BoxFileStore.RecentBox>>(emptyList())
         private set
 
+    /** Panel tab kept here so returning from the system picker
+     *  lands back on the box-import tab instead of resetting. */
+    var panelTab by mutableStateOf(0)
+
+    /** Box folder (SAF tree) state: pick once, then tap from list. */
+    var boxFolderName by mutableStateOf<String?>(null)
+        private set
+    var boxFolderFiles by mutableStateOf<List<BoxFolderStore.BoxFolderFile>>(emptyList())
+        private set
+    var boxFolderScanning by mutableStateOf(false)
+        private set
+    var boxFolderNotice by mutableStateOf<String?>(null)
+        private set
+    private var boxFolderLoaded = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var floatingButton: ToolboxFloatingButton? = null
     private var panel: ToolboxPanelOverlay? = null
 
@@ -123,6 +143,10 @@ class NbtToolboxElement : Element(
     private fun showPanel() {
         if (panel != null) return
         refreshRecentBoxes()
+        // Remembered box folder: list it automatically, no re-picking.
+        if (!boxFolderLoaded && BoxFolderStore.savedTreeUri() != null) {
+            refreshBoxFolder()
+        }
         val overlay = ToolboxPanelOverlay(this) { panel = null }
         panel = overlay
         OverlayManager.showOverlayWindow(overlay)
@@ -412,10 +436,104 @@ class NbtToolboxElement : Element(
     }
 
     /**
+     * Pick the box folder once via the system folder picker
+     * (ACTION_OPEN_DOCUMENT_TREE). The grant is persisted, so later
+     * panel opens list the folder directly.
+     */
+    fun requestBoxFolderPick() {
+        panelTab = 3
+        BoxFilePickerActivity.pendingTreeCallback = { treeUri, folderName, error ->
+            when {
+                treeUri != null -> {
+                    BoxFolderStore.saveFolder(Uri.parse(treeUri), folderName)
+                    boxFolderName = folderName
+                    boxError = null
+                    refreshBoxFolder()
+                }
+                error != null -> {
+                    boxError = error
+                    feedback(error)
+                }
+            }
+            showPanel()
+        }
+        hidePanel()
+        try {
+            val intent = Intent(AppContext.instance, BoxFilePickerActivity::class.java)
+                .putExtra(
+                    BoxFilePickerActivity.EXTRA_MODE,
+                    BoxFilePickerActivity.MODE_TREE
+                )
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            AppContext.instance.startActivity(intent)
+        } catch (e: Exception) {
+            BoxFilePickerActivity.pendingTreeCallback = null
+            boxError = "打不开文件夹选择器：${e.message}。也可以用下方「单个文件导入」。"
+            feedback(boxError!!)
+            showPanel()
+        }
+    }
+
+    /** (Re)scan the remembered folder on a background thread. */
+    fun refreshBoxFolder() {
+        val treeUri = BoxFolderStore.savedTreeUri() ?: run {
+            boxFolderName = null
+            boxFolderFiles = emptyList()
+            boxFolderNotice = null
+            return
+        }
+        boxFolderName = BoxFolderStore.savedFolderName() ?: boxFolderName
+        if (boxFolderScanning) return
+        boxFolderScanning = true
+        Thread {
+            val result = BoxFolderStore.scan(treeUri)
+            mainHandler.post {
+                boxFolderScanning = false
+                boxFolderLoaded = true
+                boxFolderName = result.folderName
+                boxFolderFiles = result.files
+                boxFolderNotice = when {
+                    result.error != null -> result.error
+                    result.files.isEmpty() ->
+                        "这个文件夹（含子文件夹）里没有 .txt/.lua 盒子文件，" +
+                            "确认盒子放在这里，或点「更换文件夹」选别的路径。"
+                    result.truncated ->
+                        "文件太多，只列出前 ${result.files.size} 个" +
+                            "（子文件夹最多深入 ${BoxFolderStore.MAX_DEPTH} 层、" +
+                            "最多 ${BoxFolderStore.MAX_FILES} 个），" +
+                            "可以把盒子集中到一个文件夹再选。"
+                    else -> null
+                }
+                if (result.error != null) boxError = result.error
+            }
+        }.start()
+    }
+
+    /** Tap a listed box file: read + parse + preview, no picker. */
+    fun loadBoxFolderFile(file: BoxFolderStore.BoxFolderFile) {
+        boxError = null
+        feedback("正在加载 ${file.displayName}…")
+        Thread {
+            val (content, error) = BoxFolderStore.readText(file.uriString)
+            mainHandler.post {
+                when {
+                    content != null ->
+                        onBoxText(file.displayName, content, saveRecent = true)
+                    error != null -> {
+                        boxError = error
+                        feedback(error)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /**
      * Hide the panel (overlay would cover the system picker) and open
      * SAF via the trampoline activity; result reopens the panel.
      */
     fun requestBoxImport() {
+        panelTab = 3
         BoxFilePickerActivity.pendingCallback = { fileName, content, error ->
             when {
                 content != null -> onBoxText(fileName ?: "盒子文件", content, saveRecent = true)

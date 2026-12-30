@@ -6,10 +6,11 @@
  * The Toolbox panel is a WindowManager overlay, which cannot host an
  * ActivityResult launcher and would draw above the system picker.
  * The panel therefore hides itself and starts this transparent
- * activity, which immediately opens ACTION_OPEN_DOCUMENT (.txt/.lua
- * and any text), reads the chosen file as text, hands name+content
- * to the registered callback and finishes. The file content is only
- * parsed as data by BoxFileParser; Lua code is never executed.
+ * activity, which immediately opens either ACTION_OPEN_DOCUMENT_TREE
+ * (pick the box folder once; persistable read permission is taken
+ * and the panel then lists its .txt/.lua files itself) or, as a
+ * fallback, ACTION_OPEN_DOCUMENT for a single file. File content is
+ * only parsed as data by BoxFileParser; Lua code is never executed.
  */
 package com.project.lumina.client.activity
 
@@ -24,16 +25,30 @@ class BoxFilePickerActivity : Activity() {
 
     companion object {
         private const val REQUEST_PICK = 4711
+        private const val REQUEST_TREE = 4712
         private const val MAX_BYTES = 8 * 1024 * 1024
+
+        const val EXTRA_MODE = "patchwork_box_picker_mode"
+        const val MODE_FILE = "file"
+        const val MODE_TREE = "tree"
 
         /** Set by NbtToolboxElement before launching; cleared on delivery. */
         @Volatile
         var pendingCallback: ((fileName: String?, content: String?, error: String?) -> Unit)? =
             null
+
+        /** Folder mode: (treeUriString, folderName, error). */
+        @Volatile
+        var pendingTreeCallback: ((treeUri: String?, folderName: String?, error: String?) -> Unit)? =
+            null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getStringExtra(EXTRA_MODE) == MODE_TREE) {
+            openTreePicker()
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             // Box files are .txt/.lua but often have odd/no extensions
@@ -56,9 +71,78 @@ class BoxFilePickerActivity : Activity() {
         }
     }
 
+    private fun openTreePicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_TREE)
+        } catch (e: Exception) {
+            deliverTree(null, null, "打不开系统文件夹选择器：${e.message}")
+        }
+    }
+
+    private fun onTreeResult(resultCode: Int, data: Intent?) {
+        val uri: Uri? = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            deliverTree(null, null, "已取消选择文件夹")
+            return
+        }
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: Exception) {
+            deliverTree(
+                null, null,
+                "这个文件夹拿不到长期读取授权（${e.message}），换个文件夹试试，" +
+                    "或用下方「单个文件导入」。"
+            )
+            return
+        }
+        Thread {
+            var name: String? = null
+            try {
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+                val docUri = android.provider.DocumentsContract
+                    .buildDocumentUriUsingTree(uri, docId)
+                contentResolver.query(
+                    docUri,
+                    arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) name = cursor.getString(0)
+                }
+            } catch (_: Exception) {
+            }
+            runOnUiThread { deliverTree(uri.toString(), name, null) }
+        }.start()
+    }
+
+    private fun deliverTree(treeUri: String?, folderName: String?, error: String?) {
+        val callback = pendingTreeCallback
+        pendingTreeCallback = null
+        if (callback == null) {
+            Toast.makeText(this, error ?: "文件夹已选择，但工具箱面板不在", Toast.LENGTH_LONG)
+                .show()
+        } else {
+            callback(treeUri, folderName, error)
+        }
+        finish()
+    }
+
     @Deprecated("Trampoline activity; result handled here directly")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_TREE) {
+            onTreeResult(resultCode, data)
+            return
+        }
         if (requestCode != REQUEST_PICK) return
         val uri: Uri? = data?.data
         if (resultCode != RESULT_OK || uri == null) {
